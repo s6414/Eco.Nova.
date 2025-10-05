@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Tierra Interactiva • Vegetación</title>
+
+  <!-- Tipografía (sistema) y estilo Apple-like -->
+  <style>
+    :root{
+      --bg:#f6f7f8;
+      --glass-bg: rgba(255,255,255,0.06);
+      --glass-border: rgba(255,255,255,0.08);
+      --accent: #0a84ff;
+      --muted:#8b8b90;
+    }
+    html,body{height:100%;margin:0;font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial;}
+    body{
+      background: linear-gradient(180deg,#08121a 0%, #000 55%);
+      color:#fff;
+      overflow:hidden;
+    }
+
+    /* Header (Apple-like minimal) */
+    header{
+      position: absolute;
+      z-index: 40;
+      top:18px;
+      left:28px;
+      display:flex;
+      align-items:center;
+      gap:20px;
+      color:#fff;
+      pointer-events: none;
+    }
+    .brand{
+      font-weight:600;
+      font-size:1.05rem;
+      letter-spacing:1px;
+      pointer-events: auto;
+      background: linear-gradient(90deg,#fff,#d6d6d6);
+      -webkit-background-clip:text;
+      background-clip:text;
+      color:transparent;
+    }
+
+    /* Small control hint */
+    .hint{
+      color: rgba(255,255,255,0.7);
+      font-size:0.9rem;
+      pointer-events: auto;
+    }
+
+    /* Info card (glass) */
+    #info-box{
+      position: absolute;
+      top: 86px;
+      left: 28px;
+      z-index: 50;
+      min-width:320px;
+      max-width:360px;
+      background: linear-gradient(135deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02));
+      border:1px solid rgba(255,255,255,0.06);
+      border-radius: 14px;
+      padding:18px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+      backdrop-filter: blur(8px) saturate(1.1);
+      display:none;
+    }
+    #info-box h2{margin:0;font-size:1.1rem;color:#dfffdc}
+    #info-box p{margin:8px 0 10px;color:rgba(255,255,255,0.85);font-size:0.95rem}
+    #info-box img{width:100%;border-radius:10px;margin-top:8px;object-fit:cover;height:160px}
+
+    /* Data panel */
+    #data-panel{ margin-top:10px; padding-top:10px; border-top:1px solid rgba(255,255,255,0.04); font-size:0.95rem;}
+    .data-item{ margin-bottom:8px; color:rgba(255,255,255,0.9)}
+    .bar-wrap{background:rgba(255,255,255,0.04);height:8px;border-radius:8px;overflow:hidden}
+    .bar{height:8px;border-radius:8px;background:linear-gradient(90deg,#2ce9a7 0%, #0aa3ff 100%); width:0%; transition:width 800ms ease;}
+
+    /* Error badge (top-right) */
+    #error-msg{ position: absolute; top: 18px; right: 18px; z-index:60; background: #8b1d1d; color:#fff; padding:8px 12px; border-radius:8px; display:none; font-weight:600; box-shadow:0 6px 18px rgba(0,0,0,0.4) }
+
+    /* Footer note */
+    .footer-note{ position: absolute; right: 28px; bottom: 18px; color: rgba(255,255,255,0.6); font-size:0.85rem; z-index:40; }
+
+    /* Make renderer full-screen behind UI */
+    canvas{ display:block; position: absolute; inset:0; z-index:10; }
+
+    /* Responsive */
+    @media (max-width:700px){
+      #info-box{ left:12px; right:12px; min-width:unset; max-width:calc(100% - 24px) }
+      header{left:12px}
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand"> EcoSat</div>
+    <div class="hint">Satélite simulado — haz clic en la Tierra para analizar vegetación</div>
+  </header>
+
+  <div id="info-box">
+    <h2 id="flower-name">Flor</h2>
+    <p id="flower-info">Información de la flor y condiciones de crecimiento.</p>
+    <img id="flower-img" src="./assets/flower_field_1.jpg" alt="Flor local">
+    <div id="data-panel">
+      <div class="data-item">🌡️ Temperatura: <span id="temp-val">--</span> °C</div>
+      <div class="bar-wrap"><div id="temp-bar" class="bar"></div></div>
+      <div class="data-item">💧 Humedad: <span id="hum-val">--</span> %</div>
+      <div class="bar-wrap"><div id="hum-bar" class="bar"></div></div>
+      <div class="data-item">🌿 Crecimiento: <span id="growth-val">--</span> %</div>
+      <div class="bar-wrap"><div id="growth-bar" class="bar"></div></div>
+    </div>
+  </div>
+
+  <div id="error-msg"></div>
+  <div class="footer-note">Interfaz inspirada en Apple — Proyecto de monitoreo vegetal</div>
+
+  <!-- three.js -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.158.0/examples/js/controls/OrbitControls.js"></script>
+
+  <script>
+    // ---------- util error UI ----------
+    const showError = (msg) => {
+      const E = document.getElementById('error-msg');
+      E.textContent = '⚠️ ' + msg;
+      E.style.display = 'block';
+    };
+
+    // ---------- Scene setup ----------
+    let scene, camera, renderer, earth, controls;
+    let monitoringInterval = null; // para datos en tiempo real
+    try {
+      scene = new THREE.Scene();
+
+      // Camera
+      camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+      camera.position.set(5,2,5);
+      camera.lookAt(0,0,0);
+
+      // Renderer
+      renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+      renderer.setPixelRatio(window.devicePixelRatio || 1);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      document.body.appendChild(renderer.domElement);
+
+      // Lights
+      const dirLight = new THREE.PointLight(0xffffff, 2);
+      dirLight.position.set(5,3,5);
+      scene.add(dirLight);
+      scene.add(new THREE.AmbientLight(0x888888, 1.8));
+
+      // Tierra - textura local
+      const textureLoader = new THREE.TextureLoader();
+      const earthTexture = textureLoader.load(
+        './assets/earth.jpg',
+        ()=> console.log('Textura local cargada'),
+        undefined,
+        (err)=> showError('No se pudo cargar la textura local: ./assets/earth.jpg')
+      );
+
+      earth = new THREE.Mesh(
+        new THREE.SphereGeometry(2,64,64),
+        new THREE.MeshPhongMaterial({ map: earthTexture, shininess:6 })
+      );
+      scene.add(earth);
+
+      // Controls tipo "satélite"
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.minDistance = 3;
+      controls.maxDistance = 20;
+
+      // Fondo sutil de estrellas (puntos)
+      const stars = new THREE.Points(
+        new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute((() => {
+          const arr=[];
+          for(let i=0;i<2000;i++){
+            const r = 40 + Math.random()*60;
+            const theta = Math.random()*Math.PI*2;
+            const phi = Math.acos((Math.random()*2)-1);
+            arr.push(Math.sin(phi)*Math.cos(theta)*r, Math.sin(phi)*Math.sin(theta)*r, Math.cos(phi)*r);
+          }
+          return arr;
+        })(),3)),
+        new THREE.PointsMaterial({ color:0xffffff, size:0.6, transparent:true, opacity:0.6 })
+      );
+      scene.add(stars);
+
+      // Render loop
+      const clock = new THREE.Clock();
+      function animate(){
+        requestAnimationFrame(animate);
+        earth.rotation.y += 0.0009;
+        // ligera oscilacion de cámara para efecto "satélite"
+        const t = clock.getElapsedTime();
+        stars.rotation.y = t*0.02;
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+
+    } catch (err){
+      showError('Error inicialización: ' + err.message);
+    }
+
+    // ---------- Raycasting / Interacción ----------
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+
+    // datos de flores (mantengo tus nombres y info; agregué el campo image local)
+    const flores = [
+      { region:'América', name:'Flor de Cerezo', info:'Crece en zonas templadas y florece en primavera. Necesita estaciones marcadas y sol moderado.', image:'./assets/cherry.jpg', range:[-170,-30], color:0xff99ff },
+      { region:'Sudamérica', name:'Heliconia', info:'Clima cálido y húmedo; su color atrae polinizadores como colibríes.', image:'./assets/heliconia.jpg', range:[-80,-30], color:0xff3b3b },
+      { region:'Europa', name:'Lavanda', info:'Suelos secos, exposición al sol y clima mediterráneo; resistente a sequías.', image:'./assets/lavender.jpg', range:[-10,40], color:0xa080ff },
+      { region:'África', name:'Protea', info:'Plantas adaptadas a calor y suelos pobres; necesitan poca agua pero buen drenaje.', image:'./assets/protea.jpg', range:[10,50], color:0xff8800 },
+      { region:'Asia', name:'Loto', info:'Planta acuática que crece en aguas tranquilas y templadas; simboliza pureza.', image:'./assets/lotus.jpg', range:[60,150], color:0xffd700 },
+      { region:'Oceanía', name:'Acacia Dorada', info:'Florece en primavera austral, resistente a suelos pobres y viento.', image:'./assets/acacia.jpg', range:[110,180], color:0xffff66 }
+    ];
+
+    // Si quieres usar tus fotos como imágenes de flor: preferimos
+    // usar flower_field_1.jpg, flower_field_2.jpg y flower_person.jpg
+    // como imágenes alternativas. En mostrarFlor se priorizo la imagen local definida en cada flor.
+
+    // Funcion para animar barras y actualizar valores en el panel
+    function setBar(idBar, percent, labelId, value){
+      const bar = document.getElementById(idBar);
+      if(bar) bar.style.width = Math.max(0, Math.min(100, percent)) + '%';
+      if(labelId) document.getElementById(labelId).textContent = value;
+    }
+
+    // Genera datos simulados y actualiza UI
+    function generarDatosVegetacionSimulados(){
+      // temperatura 10-40, humedad 10-100, crecimiento 0-100
+      const temp = (Math.random()*20 + 10).toFixed(1);
+      const hum = Math.floor(Math.random()*80 + 10);
+      const growth = Math.floor(Math.random()*100);
+      setBar('temp-bar', (temp/40)*100, 'temp-val', temp);
+      setBar('hum-bar', hum, 'hum-val', hum);
+      setBar('growth-bar', growth, 'growth-val', growth);
+      return { temp, hum, growth };
+    }
+
+    // Crear flor 3D en el punto (con animación de 'brotar')
+    function crearFlor3D(flor, point){
+      // limpiar anteriores
+      const anteriores = scene.children.filter(o => o.userData && o.userData.isFlower);
+      anteriores.forEach(o => scene.remove(o));
+
+      // Crear tallo y flor simples
+      const stemMat = new THREE.MeshStandardMaterial({ color: 0x2f8a2f, metalness:0.1, roughness:0.6});
+      const headMat = new THREE.MeshStandardMaterial({ color: flor.color, emissive: flor.color * 0.1 || 0x111111 });
+
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.35, 8), stemMat);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 16), headMat);
+
+      stem.position.y = 0.175;
+      head.position.y = 0.36;
+
+      const group = new THREE.Group();
+      group.add(stem);
+      group.add(head);
+      group.userData.isFlower = true;
+
+      // colocar justo por encima de la superficie
+      const pos = point.clone().multiplyScalar(2.06); // superficie ligeramente por encima
+      group.position.copy(pos);
+      // orientar hacia afuera de la esfera
+      group.lookAt(point.clone().multiplyScalar(3));
+
+      // Animación de crecimiento: escala de 0 -> 1 en 700ms
+      group.scale.set(0.001,0.001,0.001);
+      scene.add(group);
+
+      // simple tween sin librerías:
+      const start = performance.now();
+      function grow(now){
+        const t = Math.min(1, (now - start) / 700);
+        const s = t;
+        group.scale.set(s,s,s);
+        if(t < 1) requestAnimationFrame(grow);
+      }
+      requestAnimationFrame(grow);
+    }
+
+    // Mostrar panel con info
+    function mostrarFlorInfo(flor){
+      const box = document.getElementById('info-box');
+      document.getElementById('flower-name').textContent = flor.name;
+      document.getElementById('flower-info').textContent = flor.info + ' • Este satélite simula y propone acciones para monitorear, predecir y gestionar la vegetación local.';
+      // priorizar la imagen local del flor; si no existe, usar una de tus fotos
+      const img = document.getElementById('flower-img');
+      // verifica existencia del archivo imagen (no bloqueante) -> intentamos usar flor.image
+      img.src = flor.image || './assets/flower_field_1.jpg';
+      box.style.display = 'block';
+    }
+
+    // Manejar clic sobre la Tierra
+    window.addEventListener('click', (ev) => {
+      // si el clic fue sobre la UI ignoramos (para móviles/pequeño)
+      // calcular coordenadas normalizadas
+      mouse.x = (ev.clientX / window.innerWidth) * 2 - 1;
+      mouse.y = -(ev.clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+      const intersects = raycaster.intersectObject(earth);
+      if(intersects.length > 0){
+        const p = intersects[0].point.clone().normalize(); // punto normalizado
+        const lon = Math.atan2(p.z, p.x) * (180/Math.PI); // longitud aproximada
+        // buscar flor por rango
+        let flor = flores.find(f => lon >= f.range[0] && lon <= f.range[1]);
+        if(!flor) flor = flores[Math.floor(Math.random()*flores.length)];
+        crearFlor3D(flor, p);
+        mostrarFlorInfo(flor);
+
+        // Generar datos inmediatos y empezar monitoreo en tiempo real cada 3s
+        generarDatosVegetacionSimulados();
+        if(monitoringInterval) clearInterval(monitoringInterval);
+        monitoringInterval = setInterval(()=> {
+          const datos = generarDatosVegetacionSimulados();
+          // aquí se podría enviar datos a un backend real o a algoritmos de predicción
+          console.log('Monitoreo (simulado):', flor.region, datos);
+        }, 3000);
+      }
+    });
+
+    // Redimension
+    window.addEventListener('resize', ()=> {
+      if(!camera || !renderer) return;
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Mensaje rápido si la textura no existe (espera 1.5 s después del intento)
+    setTimeout(()=>{
+      // comprobar si la textura se aplicó (material map)
+      if(earth && earth.material && !earth.material.map){
+        showError('La textura de la Tierra no se aplicó. Guarda ./assets/earth.jpg y recarga.');
+      }
+    }, 1500);
+  </script>
+</body>
+</html>
